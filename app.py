@@ -15,7 +15,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import streamlit as st
 
-from meteo_data import get_rainfall, pluie_actuelle
+from meteo_data import get_rainfall, pluie_actuelle, cumul_pluie_jour
 from devis import make_quote_pdf   # tâche E : devis PDF
 from actuariat import (
     verifier, seuil, resultat_journalier, indemnite,
@@ -422,37 +422,42 @@ with tab_meteo:
     if rafraichir or "meteo_result" not in st.session_state:
         try:
             with st.spinner("Connexion Open-Meteo…"):
-                from meteo_data import pluie_actuelle
                 courant = pluie_actuelle(ville_rt, pays)
+                cumul = cumul_pluie_jour(ville_rt, pays)
                 trente = get_rainfall(ville_rt, date.today() - timedelta(days=30), pays=pays)
-                st.session_state["meteo_result"] = {"courant": courant, "trente": trente}
+                st.session_state["meteo_result"] = {
+                    "courant": courant, "cumul": cumul, "trente": trente,
+                }
         except Exception as e:
             st.error(f"Erreur météo : {e}")
             st.stop()
 
     if "meteo_result" in st.session_state:
         m = st.session_state["meteo_result"]
-        courant = m["courant"]
-        trente = m["trente"]
+        courant, cumul, trente = m["courant"], m["cumul"], m["trente"]
 
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Pluie actuelle", f"{courant['precip_mm']:.1f} mm")
-        c2.metric("Heure de mesure", courant["heure"])
-        c3.metric("Ville détectée", courant["ville"])
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric(f"Cumul depuis minuit ({cumul['heure']})", f"{cumul['cumul_mm']:.1f} mm")
+        c2.metric("Pluie à l'instant", f"{courant['precip_mm']:.1f} mm")
+        c3.metric("Heure de mesure", courant["heure"])
+        c4.metric("Ville détectée", courant["ville"])
 
         st.markdown("---")
 
-        # Résultat du jour selon pluie actuelle
+        # Résultat du jour selon le CUMUL (et non la pluie de l'instant)
         if params_ok:
-            pl_j = courant["precip_mm"]
+            pl_j = cumul["cumul_mm"]
             r_j = float(resultat_journalier(np.array([pl_j]), params)[0])
             ind_j = float(indemnite(np.array([pl_j]), params)[0])
-            st.subheader("Impact sur le résultat du jour")
+            st.subheader("Impact provisoire sur le résultat du jour")
             c1, c2, c3 = st.columns(3)
-            c1.metric("Pluie aujourd'hui", f"{pl_j:.1f} mm",
-                      delta="Perte" if pl_j > seuil(params) else "Bénéfice")
+            c1.metric("Cumul de pluie du jour", f"{pl_j:.1f} mm",
+                      delta="Perte" if pl_j > seuil(params) else "Bénéfice",
+                      delta_color="inverse" if pl_j > seuil(params) else "normal")
             c2.metric("Résultat non assuré", f"{r_j:,.0f} €")
             c3.metric("Indemnité versée", f"{ind_j:,.0f} €")
+            st.caption("Valeurs provisoires : la journée n'est pas terminée, "
+                       "le cumul ne peut qu'augmenter.")
 
         st.markdown("---")
 

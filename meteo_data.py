@@ -145,6 +145,45 @@ def pluie_actuelle(ville: str, pays: str | None = "FR") -> dict:
         "precip_mm": courant["precipitation"],
     }
 
+def cumul_pluie_jour(ville: str, pays: str | None = "FR") -> dict:
+    """
+    Cumul de pluie (mm) depuis minuit, heure locale de la ville.
+    Somme des heures entièrement écoulées : l'heure en cours n'est pas comptée.
+    """
+    lieu = geocoder(ville, pays)
+    reponse = requests.get(
+        FORECAST_URL,
+        params={
+            "latitude": lieu["latitude"],
+            "longitude": lieu["longitude"],
+            "current": "precipitation",
+            "hourly": "precipitation",
+            "forecast_days": 1,
+            "timezone": "auto",
+        },
+        timeout=TIMEOUT,
+    )
+    reponse.raise_for_status()
+    donnees = reponse.json()
+
+    maintenant = pd.Timestamp(donnees["current"]["time"])
+    horaire = pd.DataFrame({
+        "heure": pd.to_datetime(donnees["hourly"]["time"]),
+        "precip_mm": donnees["hourly"]["precipitation"],
+    })
+    minuit = maintenant.normalize()
+    # La valeur horaire à l'heure H est la pluie tombée entre H-1 et H.
+    # Celle de 00:00 appartient donc à la veille : on la garde de côté.
+    ecoulees = horaire[(horaire["heure"] > minuit)
+                       & (horaire["heure"] <= maintenant.floor("h"))]
+
+    return {
+        "ville": lieu["name"],
+        "date": minuit.date().isoformat(),
+        "heure": maintenant.strftime("%H:%M"),
+        "cumul_mm": round(float(ecoulees["precip_mm"].sum()), 1),
+        "pluie_instant_mm": donnees["current"]["precipitation"],
+    }
 
 if __name__ == "__main__":
     print(pluie_actuelle("Nice"))

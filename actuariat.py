@@ -48,9 +48,28 @@ def indemnite(pl, params: dict) -> np.ndarray:
 
 
 # ─── Tarification empirique (± 15 j, fenêtre circulaire) ───────────────────
+FENETRE_DEFAUT = 15   # demi-largeur de la fenêtre saisonnière (en jours)
+def profil_saisonnier(params, histo, fenetre=FENETRE_DEFAUT):
+    """Indemnité journalière attendue pour chacun des 365 jours de l'année."""
+    histo = histo.dropna(subset=["precip_mm"])
+    ind = indemnite(histo["precip_mm"].to_numpy(), params)
+    doy = histo["date"].dt.day_of_year.clip(upper=365).to_numpy() - 1
+    somme = np.bincount(doy, weights=ind, minlength=365)
+    compte = np.bincount(doy, minlength=365)
+    noyau = np.ones(2 * fenetre + 1)
+    somme_f = np.convolve(np.pad(somme, fenetre, mode="wrap"), noyau, "valid")
+    compte_f = np.convolve(np.pad(compte, fenetre, mode="wrap"), noyau, "valid")
+    return somme_f / np.maximum(compte_f, 1)
 
 def prime_empirique(params: dict, historique: pd.DataFrame,
-                    debut: date | None = None, fenetre: int = 15) -> float:
+                    debut: date | None = None, fenetre: int | None = None) -> float:
+    # Priorité : argument explicite > params["fenetre"] > valeur par défaut
+    if fenetre is None:
+        fenetre = params.get("fenetre", FENETRE_DEFAUT)
+    fenetre = int(fenetre)
+    if not 0 <= fenetre <= 182:
+        raise ValueError("fenetre doit être comprise entre 0 et 182 jours.")
+
     histo = historique.dropna(subset=["precip_mm"])
     if histo.empty:
         raise ValueError("Historique vide : impossible de tarifer.")
@@ -61,9 +80,10 @@ def prime_empirique(params: dict, historique: pd.DataFrame,
     doy_histo = histo["date"].dt.day_of_year.clip(upper=365).to_numpy()
     somme = np.bincount(doy_histo - 1, weights=ind, minlength=365)
     compte = np.bincount(doy_histo - 1, minlength=365)
+
     noyau = np.ones(2 * fenetre + 1)
-    somme_f = np.convolve(np.concatenate([somme[-fenetre:], somme, somme[:fenetre]]), noyau, "valid")
-    compte_f = np.convolve(np.concatenate([compte[-fenetre:], compte, compte[:fenetre]]), noyau, "valid")
+    somme_f = np.convolve(np.pad(somme, fenetre, mode="wrap"), noyau, "valid")
+    compte_f = np.convolve(np.pad(compte, fenetre, mode="wrap"), noyau, "valid")
     esperance = somme_f / np.maximum(compte_f, 1)
 
     doy_couverts = jours_couverts.day_of_year.to_numpy().clip(max=365)
@@ -74,7 +94,22 @@ try:
     from pricing import price  # module B si présent
 except ImportError:
     price = prime_empirique
-
+def choisir_fenetre(ville, params, fenetres=(0, 3, 5, 10, 15, 20, 30, 45, 60),
+                    annees=range(1990, 2025), n_hist=30):
+    df = get_rainfall(ville, f"{annees[0] - n_hist}-01-01",
+                      f"{annees[-1]}-12-31").dropna(subset=["precip_mm"])
+    erreurs = {f: [] for f in fenetres}
+    for a in annees:
+        debut = pd.Timestamp(a, 1, 1)
+        histo = df[(df["date"] >= debut - pd.DateOffset(years=n_hist)) & (df["date"] < debut)]
+        reel = df[df["date"].dt.year == a].head(365)
+        ind_reel = indemnite(reel["precip_mm"].to_numpy(), params)
+        doy = reel["date"].dt.day_of_year.clip(upper=365).to_numpy() - 1
+        for f in fenetres:
+            prevu = profil_saisonnier(params, histo, f)[doy]
+            erreurs[f].append(np.mean((ind_reel - prevu) ** 2))
+    return pd.Series({f: np.mean(e) for f, e in erreurs.items()},
+                     name="erreur quadratique moyenne journalière")
 
 # ─── Backtest (rétrospective d'une année) ───────────────────────────────────
 

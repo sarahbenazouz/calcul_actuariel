@@ -83,6 +83,20 @@ Accessible sur mobile via l'IP locale : `http://<IP_machine>:8501`.
 | Coûts fixes journaliers | Charges fixes par jour (€) | 300 € |
 | Pivot pluviométrique p̄l | Pluie (mm) au-delà de laquelle CA = 0 | 10 mm |
 | Date de souscription | Début de la couverture | 01/01/2025 |
+| Chargement de sécurité | Proportionnel à la prime pure (θ, en %) ou à l'écart-type des indemnités (α) | θ = 10 % |
+| Frais de gestion g | Part de la prime commerciale couvrant les frais de l'assureur | 10 % |
+
+### De la prime pure à la prime commerciale
+
+| Étape | Formule |
+|---|---|
+| Prime pure | PP = E[S], S = indemnités de la période |
+| Chargement (principe de l'espérance) | C = θ · PP |
+| Chargement (principe de l'écart-type) | C = α · σ(S), σ estimé sur les indemnités annuelles de l'historique |
+| Prime chargée | PC = PP + C |
+| Prime commerciale | P = PC / (1 − g) |
+
+Avec θ = α = 0 et g = 0, on retrouve la prime pure. Code : `prime_commerciale()` dans `actuariat.py`.
 
 ### Onglets de l'application
 
@@ -92,8 +106,8 @@ Accessible sur mobile via l'IP locale : `http://<IP_machine>:8501`.
 - Graphique de l'indemnité journalière attendue (saisonnalité)
 - Génère un devis téléchargeable
 
-####  Rétrospective – une année
-- Choisir une année passée (ex. 1998)
+####  Rétrospective
+- Choisir une année passée (ex. 1998) ou une période de plusieurs jours (date de début + nombre de jours)
 - Prime calculée **a priori** (données strictement antérieures à l'année)
 - Résultat simulé **a posteriori** avec les vraies pluies
 - Graphique cumulé + tableau des jours à perte

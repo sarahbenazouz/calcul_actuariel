@@ -93,7 +93,8 @@ def _pied_de_page(numero):
 # ─── Fonction principale ─────────────────────────────────────────────────────
 def make_quote_pdf(params: dict, prime: float, n_annees: int | None = None,
                    aujourdhui: date | None = None, source: str = "Open-Meteo, réanalyse ERA5",
-                   methode: str = "moyenne empirique des indemnités, fenêtre saisonnière de ± 15 jours") -> bytes:
+                   methode: str = "moyenne empirique des indemnités, fenêtre saisonnière de ± 15 jours",
+                   detail: dict | None = None) -> bytes:
     """Génère le devis et renvoie le contenu du PDF (bytes), prêt pour st.download_button."""
     CA, Cf, pl_bar = verifier(params)          # lève ValueError si paramètres invalides
     if not math.isfinite(prime) or prime < 0:
@@ -169,7 +170,11 @@ def make_quote_pdf(params: dict, prime: float, n_annees: int | None = None,
         bloc_prime = Table([[Paragraph("PRIME ANNUELLE À PAYER À LA SOUSCRIPTION", S["prime_lbl"])],
                             [Paragraph(eur(prime), S["prime_val"])],
                             [Paragraph(f"soit {eur(prime / 365, 2)} par jour de garantie "
-                                       f"({prime / (365 * Cf):.1%} de l'indemnité maximale)".replace(".", ","),
+                                       f"({prime / (365 * Cf):.1%} de l'indemnité maximale)".replace(".", ",")
+                                       + ("" if detail is None else
+                                          f"<br/>dont prime pure {eur(detail['prime_pure'])}, chargement de "
+                                          f"sécurité {eur(detail['chargement_securite'])}, frais de gestion "
+                                          f"{eur(detail['frais_gestion'])}"),
                                        S["prime_lbl"])]],
                            colWidths=[174 * mm])
     else:
@@ -180,12 +185,22 @@ def make_quote_pdf(params: dict, prime: float, n_annees: int | None = None,
     bloc_prime.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), VERT),
                                     ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
     histo_txt = f"{n_annees} ans d'historique" if n_annees else "l'historique disponible"
-    story.append(KeepTogether([
-        Paragraph("3. Tarif", S["h2"]), bloc_prime, Spacer(1, 2 * mm),
+    bloc_tarif = [Paragraph("3. Tarif", S["h2"]), bloc_prime, Spacer(1, 2 * mm)]
+    if detail is None:
+        fin_methode = "La prime ne comprend ni chargement de sécurité, ni frais de gestion, ni taxes."
+    else:
+        if detail["methode_chargement"] == "esperance":
+            calc = f"{detail['theta']:.0%} de la prime pure".replace(".", ",")
+        else:
+            calc = (f"{nombre(detail['theta'])} × écart-type des indemnités annuelles "
+                    f"({eur(detail['ecart_type'])} sur {detail['n_annees_ecart_type']} ans)")
+        fin_methode = (f"Chargement de sécurité : {calc} ; frais de gestion : "
+                       f"{detail['frais_gestion_taux']:.0%} de la prime commerciale. Hors taxes.".replace(".0%", "%"))
+    bloc_tarif.append(
         Paragraph(f"<b>Méthode de calcul.</b> Prime pure = somme, sur les 365 jours couverts, de l'indemnité "
                   f"journalière attendue, estimée sur {histo_txt} de pluviométrie à {ville} ({escape(source)}) : "
-                  f"{escape(methode)}. La prime ne comprend ni chargement de sécurité, ni frais de gestion, ni taxes.",
-                  S["txt"])]))
+                  f"{escape(methode)}. {fin_methode}", S["txt"]))
+    story.append(KeepTogether(bloc_tarif))
 
     # 4. Conditions et signature
     story.append(Paragraph("4. Conditions", S["h2"]))
@@ -199,10 +214,10 @@ def make_quote_pdf(params: dict, prime: float, n_annees: int | None = None,
         story.append(Paragraph("•&nbsp;&nbsp;" + ligne, S["petit"]))
     signature = Table([["Fait à ____________________, le ____ / ____ / ________",
                         "Bon pour accord – signature du client :"]],
-                      colWidths=[87 * mm, 87 * mm], rowHeights=[14 * mm])
+                      colWidths=[87 * mm, 87 * mm], rowHeights=[12 * mm])
     signature.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8.5), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                    ("BOX", (1, 0), (1, 0), 0.5, GRIS)]))
-    story += [Spacer(1, 3 * mm), KeepTogether([signature])]
+    story += [Spacer(1, 1.5 * mm), KeepTogether([signature])]
 
     buf = io.BytesIO()
     SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=10 * mm,

@@ -19,7 +19,8 @@ from meteo_data import get_rainfall, pluie_actuelle, cumul_pluie_jour
 from devis import make_quote_pdf   # tâche E : devis PDF
 from actuariat import (
     verifier, seuil, resultat_journalier, indemnite,
-    prime_empirique, price, backtest, backtest_periode,
+    prime_empirique, price, prime_commerciale, parametres_chargement,
+    backtest, backtest_periode, backtest_jours,
     N_ANNEES_HISTO, PREMIERE_ANNEE_ERA5,
 )
 
@@ -78,15 +79,35 @@ with st.sidebar:
         max_value=date.today(),
     )
 
+    st.markdown("---")
+    st.subheader("Chargement de la prime")
+    methode_lbl = st.radio(
+        "Chargement de sécurité",
+        ["Proportionnel à la prime pure", "Proportionnel à l'écart-type"],
+        help="Espérance : C = θ × prime pure.  Écart-type : C = α × σ(indemnités annuelles), "
+             "σ estimé sur l'historique.",
+    )
+    methode_chargement = "esperance" if methode_lbl.startswith("Proportionnel à la prime") else "ecart_type"
+    if methode_chargement == "esperance":
+        theta = st.slider("Taux de chargement θ (%)", 0, 100, 10, 1) / 100
+    else:
+        theta = st.slider("Coefficient α (× écart-type)", 0.0, 3.0, 0.5, 0.1)
+    frais_gestion = st.slider("Frais de gestion g (% de la prime commerciale)", 0, 50, 10, 1,
+                              help="Prime commerciale = prime chargée / (1 − g)") / 100
+
     params = {
         "CA": CA, "Cf": Cf, "pl_bar": pl_bar,
         "ville": ville, "pays": pays,
         "date_souscription": date_souscription,
+        "methode_chargement": methode_chargement,
+        "theta": theta,
+        "frais_gestion": frais_gestion,
     }
 
     # Validation
     try:
         verifier(params)
+        parametres_chargement(params)
         s = seuil(params)
         st.success(f"✅ Seuil de perte : **{s:.2f} mm**")
         params_ok = True
@@ -99,7 +120,7 @@ with st.sidebar:
 # ═══════════════════════════════════════════════════════════════════════════
 tab_prix, tab_retro, tab_multi, tab_meteo = st.tabs([
     "💶 Tarification & Devis",
-    "📊 Rétrospective (1 an)",
+    "📊 Rétrospective",
     "📈 Rétrospective multi-années",
     "🌦️ Météo en temps réel",
 ])
@@ -129,9 +150,9 @@ with tab_prix:
                         date_souscription - timedelta(days=1),
                         pays=pays,
                     )
-                    prime = price(params, histo)
+                    detail = prime_commerciale(params, histo)
                     st.session_state["prime_result"] = {
-                        "prime": prime, "histo": histo,
+                        "prime": detail["prime_commerciale"], "detail": detail, "histo": histo,
                         "n_annees": histo["date"].dt.year.nunique(),
                     }
                 except Exception as e:
@@ -140,13 +161,32 @@ with tab_prix:
 
         pr = st.session_state["prime_result"]
         prime = pr["prime"]
+        detail = pr["detail"]
 
         # ── KPIs ──
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Prime annuelle", f"{prime:,.0f} €")
+        c1.metric("Prime commerciale annuelle", f"{prime:,.0f} €")
         c2.metric("Seuil de perte", f"{seuil(params):.2f} mm/j")
         c3.metric("Prime / jour", f"{prime/365:.1f} €")
         c4.metric("Années d'historique", pr["n_annees"])
+
+        # ── Décomposition de la prime ──
+        st.subheader("Décomposition de la prime")
+        if detail["methode_chargement"] == "esperance":
+            txt_charge = f"θ = {detail['theta']:.0%} × prime pure"
+        else:
+            txt_charge = (f"α = {detail['theta']:.1f} × σ = {detail['ecart_type']:,.0f} € "
+                          f"(écart-type sur {detail['n_annees_ecart_type']} ans)")
+        decomposition = pd.DataFrame([
+            ("Prime pure  E[S]", detail["prime_pure"], "indemnités moyennes attendues"),
+            ("+ Chargement de sécurité", detail["chargement_securite"], txt_charge),
+            ("= Prime chargée", detail["prime_chargee"], ""),
+            ("+ Frais de gestion", detail["frais_gestion"],
+             f"g = {detail['frais_gestion_taux']:.0%} de la prime commerciale"),
+            ("= Prime commerciale", detail["prime_commerciale"], "payée par le client"),
+        ], columns=["Poste", "Montant (€)", "Calcul"])
+        st.dataframe(decomposition.style.format({"Montant (€)": "{:,.0f}"}),
+                     use_container_width=True, hide_index=True)
 
         st.markdown("---")
 
@@ -192,12 +232,16 @@ Date de fin       : {(date_souscription + timedelta(days=364)):%d/%m/%Y}
   Période couverte       : 365 jours consécutifs
 
 ── Tarif ─────────────────────────────────────────────
+  Prime pure             : {detail['prime_pure']:>10,.0f} €
+  Chargement de sécurité : {detail['chargement_securite']:>10,.0f} €
+  Frais de gestion       : {detail['frais_gestion']:>10,.0f} €
   PRIME ANNUELLE         : {prime:>10,.0f} €
   Soit par jour          : {prime/365:>10.2f} €
 
 Méthode : prime pure empirique sur {pr['n_annees']} ans
          d'historique (ERA5 / Open-Meteo), fenêtre
-         saisonnière ± 15 jours.
+         saisonnière ± 15 jours, puis chargement de
+         sécurité et frais de gestion.
 
 ══════════════════════════════════════════════════════
 Devis non contractuel – valable 30 jours.
@@ -206,7 +250,7 @@ Devis non contractuel – valable 30 jours.
 
         # Devis PDF imprimable (tâche E)
         try:
-            pdf_bytes = make_quote_pdf(params, prime, n_annees=pr["n_annees"])
+            pdf_bytes = make_quote_pdf(params, prime, n_annees=pr["n_annees"], detail=detail)
             st.download_button(
                 "⬇️ Télécharger le devis (PDF)",
                 data=pdf_bytes,
@@ -230,23 +274,49 @@ Devis non contractuel – valable 30 jours.
 # ONGLET 2 – RÉTROSPECTIVE 1 AN
 # ───────────────────────────────────────────────────────────────────────────
 with tab_retro:
-    st.header("📊 Rétrospective – une année")
+    st.header("📊 Rétrospective")
     if not params_ok:
         st.warning("Corrigez les paramètres dans la barre latérale.")
         st.stop()
 
-    annee_retro = st.number_input(
-        "Année à analyser",
-        min_value=PREMIERE_ANNEE_ERA5 + 1,
-        max_value=date.today().year - 1,
-        value=min(1998, date.today().year - 1),
-        step=1,
+    mode_retro = st.radio(
+        "Période analysée", ["Année civile", "Plusieurs jours"], horizontal=True,
+        help="« Plusieurs jours » : contrat de N jours à partir d'une date de début.",
     )
+    hier = date.today() - timedelta(days=1)
+
+    if mode_retro == "Année civile":
+        annee_retro = st.number_input(
+            "Année à analyser",
+            min_value=PREMIERE_ANNEE_ERA5 + 1,
+            max_value=date.today().year - 1,
+            value=min(1998, date.today().year - 1),
+            step=1,
+        )
+        libelle = str(annee_retro)
+    else:
+        c_deb, c_n = st.columns(2)
+        debut_retro = c_deb.date_input(
+            "Date de début",
+            value=date(1998, 6, 1),
+            min_value=date(PREMIERE_ANNEE_ERA5 + 1, 1, 1),
+            max_value=hier,
+        )
+        n_jours_retro = c_n.number_input(
+            "Nombre de jours couverts", min_value=1, max_value=3650, value=30, step=1,
+        )
+        fin_retro = debut_retro + timedelta(days=int(n_jours_retro) - 1)
+        st.caption(f"Période : du {debut_retro:%d/%m/%Y} au {fin_retro:%d/%m/%Y} "
+                   f"({int(n_jours_retro)} jours)")
+        libelle = f"{debut_retro:%d/%m/%Y} → {fin_retro:%d/%m/%Y}"
 
     if st.button("🔄 Lancer la rétrospective", type="primary"):
-        with st.spinner(f"Téléchargement des données {annee_retro}…"):
+        with st.spinner(f"Téléchargement des données {libelle}…"):
             try:
-                res = backtest(params, int(annee_retro))
+                if mode_retro == "Année civile":
+                    res = backtest(params, int(annee_retro))
+                else:
+                    res = backtest_jours(params, debut_retro, int(n_jours_retro))
                 st.session_state["retro_result"] = res
             except Exception as e:
                 st.error(f"Erreur : {e}")
@@ -259,14 +329,17 @@ with tab_retro:
         # ── Verdict ──
         verdict = "✅ S'assurer aurait été **FAVORABLE**" if favorable \
                   else "❌ S'assurer aurait été **DÉFAVORABLE**"
-        st.markdown(f"### {verdict} en {res['annee']}")
+        st.markdown(f"### {verdict} " + (f"en {res['annee']}" if "n_jours" not in res
+                                           else f"du {res['debut']:%d/%m/%Y} au {res['fin']:%d/%m/%Y}"))
 
         # ── KPIs ──
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("R non assuré", f"{res['R_nass']:,.0f} €",
-                  help="Résultat annuel a posteriori, sans assurance")
+                  help="Résultat a posteriori sur la période, sans assurance")
         c2.metric("Prime P (a priori)", f"{res['P']:,.0f} €",
-                  help="Prime calculée au 1er jan avec données AVANT l'année")
+                  delta=f"dont prime pure {res['P_pure']:,.0f} €", delta_color="off",
+                  help="Prime commerciale calculée au début de la période, avec les données "
+                       "ANTÉRIEURES uniquement (prime pure + chargement + frais)")
         c3.metric("R assuré (avant prime)", f"{res['R_ass']:,.0f} €")
         c4.metric("R net (assuré − prime)", f"{res['R_net']:,.0f} €",
                   delta=f"{res['gain_assurance']:+,.0f} €")
@@ -391,7 +464,7 @@ with tab_multi:
             df_show["favorable"] = df_show["favorable"].map({True: "✅ Oui", False: "❌ Non"})
             st.dataframe(
                 df_show.rename(columns={
-                    "annee": "Année", "P": "Prime (€)", "pertes_evitees": "Pertes évitées (€)",
+                    "annee": "Année", "P": "Prime (€)", "P_pure": "Prime pure (€)", "pertes_evitees": "Pertes évitées (€)",
                     "gain_assurance": "Gain assurance (€)", "R_nass": "R non ass. (€)",
                     "R_net": "R net (€)", "jours_a_perte": "Jours à perte",
                     "favorable": "Favorable",
@@ -402,11 +475,15 @@ with tab_multi:
         # ── Statistiques ──
         st.markdown("---")
         st.subheader("📐 Statistiques")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Ratio indemnités / primes", f"{df['pertes_evitees'].sum() / df['P'].sum():.1%}")
-        c2.metric("Écart-type R non assuré", f"{df['R_nass'].std():,.0f} €")
-        c3.metric("Écart-type R net assuré", f"{df['R_net'].std():,.0f} €")
-        st.caption("L'intérêt de l'assurance est de **réduire la variabilité** du résultat, même si en moyenne elle est neutre (prime pure).")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Indemnités / prime pure", f"{df['pertes_evitees'].sum() / df['P_pure'].sum():.1%}")
+        c2.metric("Indemnités / prime payée", f"{df['pertes_evitees'].sum() / df['P'].sum():.1%}",
+                  help="Loss ratio : sous 100 %, l'assureur dégage une marge sur la période.")
+        c3.metric("Écart-type R non assuré", f"{df['R_nass'].std():,.0f} €")
+        c4.metric("Écart-type R net assuré", f"{df['R_net'].std():,.0f} €")
+        st.caption("La prime pure est neutre en moyenne (ratio proche de 100 %). Le chargement de sécurité "
+                   "et les frais font passer le ratio sous 100 % : c'est la marge de l'assureur. "
+                   "Pour l'assuré, l'intérêt est de **réduire la variabilité** du résultat.")
 
 
 # ───────────────────────────────────────────────────────────────────────────

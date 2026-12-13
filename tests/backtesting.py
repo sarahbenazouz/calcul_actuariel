@@ -16,8 +16,7 @@ params = {
     "ville": "Nice"
 }
 
-fenetres = [5, 10, 14, 15, 20, 25, 30]
-
+fenetres = [29]
 annees = range(2010, 2025)
 
 N_HIST = 30

@@ -7,9 +7,16 @@ params = {
     "pl_bar": 10.0
 }
 
-villes = ["Nice", "Brest", "Lyon"]
+villes = [
+    "Nice",
+    "Brest",
+    "Lyon",
+    "Strasbourg",
+    "Bordeaux",
+    "Marseille"
+]
 
-fenetres = (5, 10, 14, 15, 20, 25, 30)
+fenetres = (5, 10, 14, 15, 20, 25,28, 29, 30, 40, 50, 60, 70, 80, 90, 100)
 
 resultats = {}
 

@@ -1,38 +1,34 @@
-import pandas as pd
-from actuariat import choisir_fenetre
+"""
+Script (pas un test automatique) : meilleure fenêtre saisonnière par ville.
 
-params = {
-    "CA": 1000,
-    "Cf": 300,
-    "pl_bar": 10.0
-}
+Il télécharge les pluies sur Internet (Open-Meteo) : il ne doit pas être exécuté à l'import,
+sinon `pytest tests/` plante hors connexion. Lancement manuel :
 
-villes = [
-    "Nice",
-    "Brest",
-    "Lyon",
-    "Strasbourg",
-    "Bordeaux",
-    "Marseille"
-]
+    python tests/test_fenetre.py
+"""
+import sys
+from pathlib import Path
 
-fenetres = (5, 10, 14, 15, 20, 25,28, 29, 30, 40, 50, 60, 70, 80, 90, 100)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-resultats = {}
 
-for ville in villes:
-    resultats[ville] = choisir_fenetre(
-        ville,
-        params,
-        fenetres=fenetres,
-        annees=range(1990, 2025),
-        n_hist=30
-    )
+def main():
+    import pandas as pd
+    from actuariat import choisir_fenetre
 
-df = pd.DataFrame(resultats)
+    params = {"CA": 1000, "Cf": 300, "pl_bar": 10.0}
+    villes = ["Nice", "Brest", "Lyon", "Strasbourg", "Bordeaux", "Marseille"]
+    fenetres = (5, 10, 14, 15, 20, 25, 28, 29, 30, 40, 50, 60, 70, 80, 90, 100)
 
-print("Erreur quadratique moyenne :")
-print(df.round(2))
+    resultats = {ville: choisir_fenetre(ville, params, fenetres=fenetres,
+                                        annees=range(1990, 2025), n_hist=30)
+                 for ville in villes}
+    df = pd.DataFrame(resultats)
+    print("Erreur quadratique moyenne :")
+    print(df.round(2))
+    print("\nMeilleure fenêtre par ville :")
+    print(df.idxmin())
 
-print("\nMeilleure fenêtre par ville :")
-print(df.idxmin())
+
+if __name__ == "__main__":
+    main()

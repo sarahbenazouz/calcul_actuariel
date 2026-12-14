@@ -1,168 +1,33 @@
-''' =======Comparaison de la précision des deux modèles===========
+"""
+Script (réseau requis) : compare, hors échantillon, la prime empirique et les primes par loi de
+probabilité (exponentielle, gamma, lognormale) sur plusieurs années passées.
+
+    python tests/comparaison_modeles.py [ville] [annee_debut] [annee_fin] [fenetre]
+    ex. : python tests/comparaison_modeles.py Nice 1995 2024 15
+
+Sortie : tableau récapitulatif (MAE, RMSE, biais, loss ratio, erreur journalière) + CSV
+`comparaison_modeles.csv` (une ligne par année et modèle).
+La prime de chaque année n'utilise que les 30 années précédentes (aucune fuite du futur).
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def main(ville="Nice", debut=1995, fin=2024, fenetre=15):
+    import pandas as pd
+    from actuariat import comparer_modeles, resume_comparaison
 
-import numpy as np
-import pandas as pd
-
-from actuariat import backtest, prime_empirique
-from meteo_data import get_rainfall
-
-# À adapter selon le nom du module et de la fonction
-# si jamais il y aura prime exponentielle.
-from pricing import prime_exponentielle
-
-
-PARAMS = {
-    "CA": 1000,
-    "Cf": 300,
-    "pl_bar": 10,
-    "ville": "Nice"
-}
-
-FENETRES = [5, 10, 15, 20, 30]
-
-ANNEES = range(2010, 2025)
-N_HIST = 30
+    params = {"CA": 1000, "Cf": 300, "pl_bar": 10.0, "ville": ville}
+    df = comparer_modeles(params, range(int(debut), int(fin) + 1), fenetre=int(fenetre))
+    df.to_csv("comparaison_modeles.csv", index=False)
+    pd.options.display.float_format = "{:,.2f}".format
+    print(f"{ville} {debut}-{fin}, fenêtre ± {fenetre} j, prime pure\n")
+    print(resume_comparaison(df).to_string())
+    print("\nBiais = prime - indemnités ; loss_ratio = indemnités / primes ; "
+          "mse_jour = erreur quadratique moyenne de E[I_t] par jour (€²).")
 
 
-# 1. Fonctions de tarification
-
-def prix_empirique(params, historique):
-    return prime_empirique(
-        params,
-        historique,
-        fenetre=params["fenetre"]
-    )
-
-
-def prix_exponentiel(params, historique):
-    return prime_exponentielle(params, historique)
-
-
-# 2. Récupération des données une seule fois
-
-df = get_rainfall(
-    PARAMS["ville"],
-    "1980-01-01",
-    "2024-12-31"
-)
-
-
-# 3. Backtesting
-
-resultats = []
-
-for annee in ANNEES:
-
-    debut = pd.Timestamp(annee, 1, 1)
-
-    historique = df[
-        (df["date"] >= debut - pd.DateOffset(years=N_HIST)) &
-        (df["date"] < debut)
-    ]
-
-    pluie_annee = df[
-        df["date"].dt.year == annee
-    ]
-
-    # Modèle empirique : plusieurs fenêtres
-    for fenetre in FENETRES:
-
-        params = {
-            **PARAMS,
-            "fenetre": fenetre
-        }
-
-        r = backtest(
-            params,
-            annee,
-            historique=historique,
-            pluie_annee=pluie_annee,
-            price_fn=prix_empirique
-        )
-
-        resultats.append({
-            "annee": annee,
-            "modele": "Empirique",
-            "parametre": fenetre,
-            "prime": r["P"],
-            "indemnites": r["pertes_evitees"]
-        })
-
-    # Modèle exponentiel
-    r = backtest(
-        PARAMS,
-        annee,
-        historique=historique,
-        pluie_annee=pluie_annee,
-        price_fn=prix_exponentiel
-    )
-
-    resultats.append({
-        "annee": annee,
-        "modele": "Exponentiel",
-        "parametre": None,
-        "prime": r["P"],
-        "indemnites": r["pertes_evitees"]
-    })
-
-
-df_resultats = pd.DataFrame(resultats)
-
-# 4. Calcul des erreurs
-
-df_resultats["erreur"] = (
-    df_resultats["prime"] - df_resultats["indemnites"]
-)
-
-print(df_resultats)
-
-resume = df_resultats.groupby(
-    ["modele", "parametre"],
-    dropna=False
-).agg(
-    MAE=("erreur", lambda x: np.mean(np.abs(x))),
-    RMSE=("erreur", lambda x: np.sqrt(np.mean(x**2))),
-    biais=("erreur", "mean")
-)
-
-print("\nComparaison des modèles :")
-print(resume.round(2))
-
-# 5. Rentabilité
-
-df_resultats["gain_net"] = (
-    df_resultats["indemnites"] - df_resultats["prime"]
-)
-
-rentabilite = df_resultats.groupby(
-    ["modele", "parametre"],
-    dropna=False
-).agg(
-    prime_moyenne=("prime", "mean"),
-    indemnites_moyennes=("indemnites", "mean"),
-    gain_moyen=("gain_net", "mean"),
-    annees_favorables=(
-        "gain_net",
-        lambda x: (x > 0).mean() * 100
-    )
-)
-
-# Loss Ratio
-primes = df_resultats.groupby(
-    ["modele", "parametre"],
-    dropna=False
-)["prime"].sum()
-
-indemnites = df_resultats.groupby(
-    ["modele", "parametre"],
-    dropna=False
-)["indemnites"].sum()
-
-rentabilite["loss_ratio"] = indemnites / primes
-
-print("\nRésultats de rentabilité :")
-print(rentabilite.round(2))
-
-'''
+if __name__ == "__main__":
+    main(*sys.argv[1:])

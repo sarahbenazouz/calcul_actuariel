@@ -18,14 +18,18 @@ Le logiciel permet de :
 
 ## Structure du projet
 
-assurance_meteo/
-├── app.py # Partie D – Interface Streamlit (point d’entrée)
-├── actuariat.py # Partie D – Calculs actuariels partagés
-├── meteo_data.py # Partie A – Données météo Open-Meteo (pluie journalière)
-├── pricing.py # Partie B – Tarification (prime annuelle)
-├── retrospective.py # Partie C – Analyse rétrospective
-├── requirements.txt # Dépendances Python
-└── cache/ # Créé automatiquement – cache local des appels API
+```
+calcul_actuariel/
+├── app.py                 # Interface Streamlit (point d'entrée)
+├── actuariat.py           # Formules, prime pure/commerciale, backtests, comparaison de modèles
+├── pricing.py             # Lois de probabilité (exponentielle, gamma, lognormale), simulation de S
+├── meteo_data.py          # Données météo Open-Meteo (pluie journalière, cache local)
+├── devis.py               # Devis PDF
+├── retrospective.ipynb    # Analyse rétrospective (notebook)
+├── tests/                 # pytest (hors-ligne) + scripts de comparaison (réseau)
+├── requirements.txt
+└── cache/                 # Créé automatiquement – cache local des appels API
+```
 
 ---
 
@@ -34,10 +38,10 @@ assurance_meteo/
 | Module | Rôle | Mission |
 |---|---|---|
 | **A – Données météo** | `meteo_data.py` | Géocodage, API temps réel, historique ERA5, cache local |
-| **B – Pricing** | `pricing.py` | Calcul du seuil `s`, de l'indemnité `I_t` et de la prime annuelle |
-| **C – Rétrospective** | `retrospective.py` | Analyse R_nass / R_ass / P pour une année passée, graphiques |
+| **B – Pricing** | `pricing.py`, `actuariat.py` | Seuil `s`, indemnité `I_t`, prime annuelle ; **ajustement de lois de probabilité** (exponentielle, gamma, lognormale) |
+| **C – Rétrospective** | `retrospective.ipynb`, `actuariat.py` | Analyse R_nass / R_ass / P pour une année passée, graphiques |
 | **D – Interface** | `app.py` | Application web Streamlit, assemblage des modules, devis |
-| **E – Devis & qualité** | — | Devis PDF, guide utilisateur, tests des cas limites |
+| **E – Devis & qualité** | `devis.py`, `tests/` | Devis PDF, guide utilisateur, tests des cas limites |
 
 ---
 
@@ -51,7 +55,7 @@ assurance_meteo/
 ### Installer les dépendances
 
 ```bash
-pip install streamlit matplotlib numpy pandas requests
+pip install streamlit matplotlib numpy pandas requests scipy reportlab
 ```
 
 Ou via le fichier requirements :
@@ -85,6 +89,8 @@ Accessible sur mobile via l'IP locale : `http://<IP_machine>:8501`.
 | Date de souscription | Début de la couverture | 01/01/2025 |
 | Chargement de sécurité | Proportionnel à la prime pure (θ, en %) ou à l'écart-type des indemnités (α) | θ = 10 % |
 | Frais de gestion g | Part de la prime commerciale couvrant les frais de l'assureur | 10 % |
+| Modèle de prime pure | Empirique, ou loi de probabilité ajustée sur la pluie (exponentielle, gamma, lognormale) | Gamma |
+| Fenêtre saisonnière | Demi-largeur (jours) des données utilisées autour de chaque jour | ± 15 j |
 
 ### De la prime pure à la prime commerciale
 
@@ -116,6 +122,12 @@ Avec θ = α = 0 et g = 0, on retrouve la prime pure. Code : `prime_commerciale(
 - Backtest sur une plage d'années (ex. 1990–2024)
 - Prime a priori vs pertes évitées a posteriori par année
 - Statistiques : % années favorables, ratio indemnités/primes, réduction de variabilité
+
+####  Lois de probabilité
+- Prime pure selon les 4 modèles côte à côte
+- Qualité d'ajustement (log-vraisemblance, AIC, BIC, Kolmogorov-Smirnov) et graphique densité / fonction de survie à un jour choisi, avec la zone [seuil ; pivot] qui détermine la prime
+- Distribution simulée (Monte-Carlo) de la charge annuelle S : E[S], σ(S), VaR 99 %, TVaR 99 %, probabilité que les indemnités dépassent la prime ; jours indépendants ou chaîne de Markov
+- Backtest comparatif des modèles hors échantillon (MAE, RMSE, biais, loss ratio, erreur journalière)
 
 ####  Météo en temps réel
 - Pluie à l'instant via Open-Meteo
@@ -152,6 +164,25 @@ Somme sur 365 jours de l'espérance de l'indemnité, estimée sur l'historique a
 
 $$P = \sum_{t=1}^{365} \mathbb{E}[I_t]$$
 
+### Prime par loi de probabilité
+
+Chaque jour est sec (probabilité 1 − p_t) ou pluvieux (probabilité p_t) ; la pluie d'un jour pluvieux suit une loi
+exponentielle, gamma ou lognormale, dont les paramètres sont estimés par maximum de vraisemblance sur les jours de
+l'historique à ± `fenetre` jours (fenêtre circulaire). Comme I(x) = min(Cf, (CA/pl̄)(x − s)⁺) est une « tranche » entre
+s et pl̄ :
+
+$$\mathbb{E}[I_t] = p_t \, \frac{CA}{\overline{pl}} \left( \mathbb{E}[X_t \wedge \overline{pl}] - \mathbb{E}[X_t \wedge s] \right)$$
+
+avec une espérance limitée E[X ∧ d] en forme fermée pour chaque loi. **Seule la forme de la loi entre s et pl̄ compte** :
+les pluies extrêmes n'influencent pas la prime pure. Le choix se fait par `params["modele"]`
+(`"empirique"` par défaut, `"exponentielle"`, `"gamma"`, `"lognormale"`).
+
+Points d'attention : l'exponentielle (1 paramètre) est la plus stable mais la moins flexible ; la gamma la contient
+comme cas particulier ; la lognormale a une queue plus lourde. Un bon critère d'ajustement global (AIC) ne garantit pas
+une bonne prime : seul le backtest hors échantillon (`comparer_modeles`) tranche. Les pluies étant corrélées d'un jour
+à l'autre, la simulation de S propose une chaîne de Markov d'ordre 1 : elle ne change pas E[S] mais élargit σ(S) et les
+quantiles. Avec le chargement « écart-type », σ(S) peut être calculé par simulation (`sigma_source="simulation"`).
+
 ---
 
 ##  Source des données météo
@@ -175,7 +206,7 @@ Les quatre fonctions contractuelles qui permettent à chaque module d'avancer in
 get_rainfall(ville, debut, fin) -> DataFrame  # [date, ville, precip_mm, source]
 
 # Module B
-price(params, historique) -> float  # prime annuelle en euros
+price(params, historique) -> float  # prime commerciale annuelle en euros (modèle = params["modele"])
 
 # Module C
 backtest(params, annee) -> dict  # R_nass, R_ass, P, R_net, favorable, ...
@@ -184,14 +215,7 @@ backtest(params, annee) -> dict  # R_nass, R_ass, P, R_net, favorable, ...
 make_quote(params, prime) -> None  # génère et affiche le devis
 ```
 
-Le module `actuariat.py` utilise automatiquement `pricing.py` (module B) s'il est présent :
-
-```python
-try:
-    from pricing import price   # Module B – remplace la prime empirique si présent
-except ImportError:
-    price = prime_empirique     # Fallback : méthode empirique ±15 jours
-```
+Le module `actuariat.py` choisit la prime pure selon `params["modele"]` (`prime_pure()`), puis ajoute chargement et frais (`prime_commerciale()`).
 
 ---
 
@@ -207,6 +231,16 @@ except ImportError:
 | 1–8 déc | Devis PDF, tests, comparaison de villes |
 | 9–12 déc | Gel des fonctionnalités, guide utilisateur, correction de bugs |
 | **15 déc** | **Envoi de la version finale** (logiciel + user guide) |
+
+---
+
+##  Tests
+
+```bash
+pytest tests/ -v          # 133 tests hors-ligne, aucun accès réseau
+python tests/comparaison_modeles.py Nice 1995 2024 15   # comparaison de modèles (réseau)
+python tests/test_fenetre.py                            # meilleure fenêtre par ville (réseau)
+```
 
 ---
 

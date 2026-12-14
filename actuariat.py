@@ -97,10 +97,37 @@ def prime_empirique(params: dict, historique: pd.DataFrame,
     return float(esperance[doy_couverts - 1].sum())
 
 
-try:
-    from pricing import price as _prime_pure_fn  # module B si présent
-except ImportError:
-    _prime_pure_fn = prime_empirique
+# ─── Choix du modèle de prime pure ─────────────────────────────────────────
+#
+#   "empirique"                         : moyenne des indemnités observées (± fenêtre)
+#   "exponentielle" / "gamma" / "lognormale" : loi de probabilité ajustée sur la pluie
+#                                              des jours pluvieux (module pricing.py)
+#
+# Choisi par params["modele"] (défaut : "empirique").
+
+import pricing   # module B : lois de probabilité (n'importe actuariat qu'en différé)
+
+MODELES = ("empirique",) + pricing.LOIS
+NOMS_MODELES = {"empirique": "Empirique", **pricing.NOMS_LOIS}
+
+
+def fonction_prime(modele: str):
+    """Renvoie la fonction de prime pure (params, historique, n_jours=...) du modèle."""
+    if modele == "empirique":
+        return prime_empirique
+    if modele in pricing.PRIMES_LOIS:
+        return pricing.PRIMES_LOIS[modele]
+    raise ValueError(f"modele doit valoir {', '.join(MODELES)} (reçu : {modele!r}).")
+
+
+def libelle_modele(params: dict) -> str:
+    """Phrase décrivant la méthode de prime pure (pour le devis)."""
+    modele = params.get("modele", "empirique")
+    fenetre = int(params.get("fenetre", FENETRE_DEFAUT))
+    if modele == "empirique":
+        return f"moyenne empirique des indemnités, fenêtre saisonnière de ± {fenetre} jours"
+    return (f"loi {NOMS_MODELES[modele].lower()} ajustée sur la pluie des jours pluvieux "
+            f"(probabilité de pluie et paramètres saisonniers, fenêtre de ± {fenetre} jours)")
 
 
 # ─── Chargement de sécurité et frais : prime pure → prime commerciale ──────
@@ -136,13 +163,11 @@ def parametres_chargement(params: dict) -> tuple[str, float, float]:
 
 
 def prime_pure(params: dict, historique: pd.DataFrame, n_jours: int | None = None) -> float:
-    """Prime pure E[S] (module B si présent, sinon méthode empirique)."""
+    """Prime pure E[S] du modèle choisi dans params["modele"] (défaut : empirique)."""
+    fn = fonction_prime(params.get("modele", "empirique"))
     if n_jours is None:
-        return float(_prime_pure_fn(params, historique))
-    try:
-        return float(_prime_pure_fn(params, historique, n_jours=n_jours))
-    except TypeError:   # tarificateur sans argument n_jours
-        return float(_prime_pure_fn({**params, "n_jours": n_jours}, historique))
+        return float(fn(params, historique))
+    return float(fn(params, historique, n_jours=n_jours))
 
 
 def ecart_type_sinistres(params: dict, historique: pd.DataFrame,
@@ -173,6 +198,31 @@ def ecart_type_sinistres(params: dict, historique: pd.DataFrame,
     return float(np.std(totaux, ddof=1)), len(totaux)
 
 
+SOURCES_SIGMA = ("historique", "simulation")
+N_SIM_SIGMA = 4000
+
+
+def ecart_type_charge(params: dict, historique: pd.DataFrame,
+                      debut: date | None = None, n_jours: int | None = None) -> tuple[float, int]:
+    """
+    σ(S) pour le chargement « écart-type ». Source choisie par params["sigma_source"] :
+      "historique" (défaut) : écart-type des totaux annuels observés (≈ 30 valeurs) ;
+      "simulation"          : écart-type de S simulée avec la loi ajustée (modèles « loi » seulement),
+                              plus stable qu'un écart-type calculé sur 30 points.
+    Renvoie (σ, nombre d'observations ou de simulations).
+    """
+    source = params.get("sigma_source", "historique")
+    if source not in SOURCES_SIGMA:
+        raise ValueError(f"sigma_source doit valoir {' ou '.join(SOURCES_SIGMA)}.")
+    modele = params.get("modele", "empirique")
+    if source == "simulation" and modele in pricing.LOIS:
+        debut = debut or params.get("date_souscription")
+        S = pricing.simuler_indemnites(params, historique, modele, debut=debut, n_jours=n_jours,
+                                       n_sim=N_SIM_SIGMA, graine=0)
+        return float(S.std(ddof=1)), len(S)
+    return ecart_type_sinistres(params, historique, debut=debut, n_jours=n_jours)
+
+
 def prime_commerciale(params: dict, historique: pd.DataFrame,
                       debut: date | None = None, n_jours: int | None = None) -> dict:
     """Détail du passage prime pure → prime commerciale (montants en €)."""
@@ -184,12 +234,13 @@ def prime_commerciale(params: dict, historique: pd.DataFrame,
     if methode == "esperance":
         charge = theta * pp
     else:
-        sigma, n_annees_sigma = ecart_type_sinistres(params, historique, n_jours=n_jours)
+        sigma, n_annees_sigma = ecart_type_charge(params, historique, n_jours=n_jours)
         charge = theta * sigma
     pc = pp + charge
     p = pc / (1 - g)
     return {
         "prime_pure": pp,
+        "modele": params.get("modele", "empirique"),
         "methode_chargement": methode,
         "theta": theta,
         "ecart_type": sigma,
@@ -286,7 +337,7 @@ def backtest(params: dict, annee: int, n_annees_histo: int = N_ANNEES_HISTO,
 def backtest_periode(params: dict, annee_debut: int, annee_fin: int,
                      n_annees_histo: int = N_ANNEES_HISTO) -> pd.DataFrame:
     """Lance le backtest sur plusieurs années et renvoie un DataFrame résumé."""
-    lignes = []
+    lignes, erreurs = [], {}
     ville = params["ville"]
     # Télécharger l'historique une seule fois (toute la période + les années avant)
     histo_global = get_rainfall(
@@ -308,9 +359,11 @@ def backtest_periode(params: dict, annee_debut: int, annee_fin: int,
                 "jours_a_perte": r["jours_a_perte"],
                 "favorable": r["favorable"],
             })
-        except Exception:
-            pass
-    return pd.DataFrame(lignes)
+        except ValueError as e:      # année incomplète / hors archive : on la saute, mais on le dit
+            erreurs[a] = str(e)
+    df = pd.DataFrame(lignes)
+    df.attrs["erreurs"] = erreurs     # {année: raison} des années non calculées
+    return df
 
 
 # ─── Backtest sur une période de N jours ────────────────────────────────────
@@ -369,3 +422,79 @@ def backtest_jours(params: dict, debut, n_jours: int,
         "annees_histo": historique["date"].dt.year.nunique(),
         "jours": jours,
     }
+
+
+# ─── Comparaison de modèles de prime pure (backtest hors échantillon) ───────
+
+def profil_modele(params: dict, historique: pd.DataFrame, modele: str,
+                  fenetre: int = FENETRE_DEFAUT) -> np.ndarray:
+    """E[I_t] sur les 365 jours de l'année, selon le modèle (empirique ou loi)."""
+    if modele == "empirique":
+        return profil_saisonnier(params, historique, fenetre)
+    return pricing.profil_loi(params, historique, modele, fenetre)
+
+
+def comparer_modeles(params: dict, annees, modeles=MODELES, fenetre: int | None = None,
+                     n_annees_histo: int = N_ANNEES_HISTO,
+                     pluie: pd.DataFrame | None = None) -> pd.DataFrame:
+    """
+    Compare les modèles de prime pure sur des années passées, en prime pure (sans chargement)
+    et sans biais : la prime de l'année a n'utilise que les n_annees_histo années précédentes.
+
+    `pluie` : DataFrame [date, precip_mm] couvrant de (première année - n_annees_histo) à la
+    dernière année ; téléchargé via get_rainfall si absent. Les années incomplètes sont sautées.
+
+    Renvoie une ligne par (année, modèle) : prime, indemnites (réelles), erreur = prime - indemnités,
+    mse_jour (erreur quadratique moyenne de E[I_t] contre l'indemnité réelle de chaque jour).
+    """
+    fenetre = int(FENETRE_DEFAUT if fenetre is None else fenetre)
+    annees = list(annees)
+    base = {**params, "theta": 0.0, "frais_gestion": 0.0, "fenetre": fenetre}
+    if pluie is None:
+        pluie = get_rainfall(params["ville"], date(max(annees[0] - n_annees_histo, PREMIERE_ANNEE_ERA5), 1, 1),
+                             date(annees[-1], 12, 31))
+    pluie = pluie.sort_values("date")
+    lignes = []
+    for a in annees:
+        debut = pd.Timestamp(a, 1, 1)
+        reel = pluie[pluie["date"].dt.year == a]
+        attendu = 366 if debut.is_leap_year else 365
+        if len(reel) < attendu or reel["precip_mm"].isna().any():
+            continue
+        histo = pluie[(pluie["date"] < debut) & (pluie["date"] >= debut - pd.DateOffset(years=n_annees_histo))]
+        if histo["precip_mm"].notna().sum() == 0:
+            continue
+        ind_reel = indemnite(reel["precip_mm"].to_numpy(), base)
+        doy = reel["date"].dt.day_of_year.clip(upper=365).to_numpy() - 1
+        for m in modeles:
+            p = {**base, "modele": m}
+            r = backtest(p, a, historique=histo, pluie_annee=reel)
+            profil = profil_modele(p, histo, m, fenetre)
+            lignes.append({"annee": a, "modele": m, "prime": r["P"], "indemnites": r["pertes_evitees"],
+                           "erreur": r["P"] - r["pertes_evitees"],
+                           "mse_jour": float(np.mean((ind_reel - profil[doy]) ** 2))})
+    return pd.DataFrame(lignes)
+
+
+def resume_comparaison(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Résumé par modèle : MAE, RMSE, biais (prime − indemnités), loss ratio (indemnités / primes),
+    % d'années favorables à l'assuré, et erreur quadratique journalière (critère le plus riche :
+    365 points par année au lieu d'un seul).
+    """
+    if df.empty:
+        return pd.DataFrame()
+    g = df.groupby("modele", sort=False)
+    out = pd.DataFrame({
+        "prime_moyenne": g["prime"].mean(),
+        "indemnites_moyennes": g["indemnites"].mean(),
+        "MAE": g["erreur"].apply(lambda x: float(np.mean(np.abs(x)))),
+        "RMSE": g["erreur"].apply(lambda x: float(np.sqrt(np.mean(x ** 2)))),
+        "biais": g["erreur"].mean(),
+        "loss_ratio": g["indemnites"].sum() / g["prime"].sum(),
+        "annees_favorables_%": (df["indemnites"] > df["prime"]).groupby(df["modele"], sort=False).mean() * 100,
+        "mse_jour": g["mse_jour"].mean(),
+        "n_annees": g.size(),
+    })
+    out.index = [NOMS_MODELES[m] for m in out.index]
+    return out

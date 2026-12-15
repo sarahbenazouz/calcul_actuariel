@@ -5,3 +5,4 @@ venv/
 .pytest_cache/
 comparaison_modeles.csv
 exemple_devis.pdf
+figures_retrospective/

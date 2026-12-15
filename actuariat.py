@@ -48,7 +48,7 @@ def indemnite(pl, params: dict) -> np.ndarray:
 
 
 # ─── Tarification empirique (± 30 j, fenêtre circulaire) ───────────────────
-FENETRE_DEFAUT = 30   # demi-largeur de la fenêtre saisonnière (en jours)
+FENETRE_DEFAUT = 15   # demi-largeur de la fenêtre saisonnière (en jours)
 def profil_saisonnier(params, histo, fenetre=FENETRE_DEFAUT):
     """Indemnité journalière attendue pour chacun des 365 jours de l'année."""
     histo = histo.dropna(subset=["precip_mm"])

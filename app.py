@@ -268,44 +268,8 @@ with onglet(tab_prix):
         st.markdown("---")
 
         # ── DEVIS PDF ──
-        st.subheader("📄 Devis client")
-        devis_txt = f"""
-╔══════════════════════════════════════════════════════╗
-║          DEVIS D'ASSURANCE MÉTÉOROLOGIQUE            ║
-╚══════════════════════════════════════════════════════╝
 
-Client            : {ville} ({pays})
-Date de devis     : {date.today():%d/%m/%Y}
-Date de début     : {date_souscription:%d/%m/%Y}
-Date de fin       : {(date_souscription + timedelta(days=364)):%d/%m/%Y}
-
-── Paramètres renseignés ──────────────────────────────
-  CA journalier maximum  : {CA:>10,.0f} €
-  Coûts fixes journaliers: {Cf:>10,.0f} €
-  Pivot pluviométrique   : {pl_bar:>10.1f} mm
-
-── Garanties ─────────────────────────────────────────
-  Seuil de déclenchement : {seuil(params):.2f} mm/jour
-  Couverture             : résultat journalier ≥ 0 €
-  Période couverte       : 365 jours consécutifs
-
-── Tarif ─────────────────────────────────────────────
-  Prime pure             : {detail['prime_pure']:>10,.0f} €
-  Chargement de sécurité : {detail['chargement_securite']:>10,.0f} €
-  Frais de gestion       : {detail['frais_gestion']:>10,.0f} €
-  PRIME ANNUELLE         : {prime:>10,.0f} €
-  Soit par jour          : {prime/365:>10.2f} €
-
-Méthode : prime pure sur {pr['n_annees']} ans d'historique
-         (ERA5 / Open-Meteo) – {libelle_modele(params)},
-         puis chargement de sécurité et frais de gestion.
-
-══════════════════════════════════════════════════════
-Devis non contractuel – valable 30 jours.
-"""
-        st.code(devis_txt, language=None)
-
-        # Devis PDF imprimable (tâche E)
+        # Devis PDF imprimable
         try:
             pdf_bytes = make_quote_pdf(params, prime, n_annees=pr["n_annees"], detail=detail,
                                      methode=libelle_modele(params))
@@ -319,13 +283,6 @@ Devis non contractuel – valable 30 jours.
         except Exception as e:
             st.error(f"Impossible de générer le PDF : {e}")
 
-        buf = io.BytesIO(devis_txt.encode())
-        st.download_button(
-            "⬇️ Télécharger le devis (.txt)",
-            data=buf,
-            file_name=f"devis_assurance_{ville.lower()}_{date.today()}.txt",
-            mime="text/plain",
-        )
 
 
 # ───────────────────────────────────────────────────────────────────────────

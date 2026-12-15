@@ -1,6 +1,9 @@
 """
 Script (pas un test automatique) : meilleure fenêtre saisonnière par ville.
 
+Plusieurs fenêtres saisonnières ont été testées manuellement afin de comparer leurs performances
+et d'identifier celle qui minimise l'erreur pour chaque ville.
+
 Il télécharge les pluies sur Internet (Open-Meteo) : il ne doit pas être exécuté à l'import,
 sinon `pytest tests/` plante hors connexion. Lancement manuel :
 
